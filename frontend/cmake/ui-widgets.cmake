@@ -18,6 +18,8 @@ target_sources(
     widgets/OBSBasic.hpp
     widgets/OBSBasic_Browser.cpp
     widgets/OBSBasic_Canvases.cpp
+    widgets/ServiceDestinationWidget.cpp
+    widgets/ServiceDestinationWidget.hpp
     widgets/OBSBasic_Clipboard.cpp
     widgets/OBSBasic_ContextToolbar.cpp
     widgets/OBSBasic_Docks.cpp

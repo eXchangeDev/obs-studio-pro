@@ -21,6 +21,7 @@
 #include <utility/PlatformSession.hpp>
 #include <utility/OutputRoute.hpp>
 #include <widgets/OBSBasic.hpp>
+#include <widgets/ServiceDestinationWidget.hpp>
 
 #include <obs-frontend-api.h>
 #include <properties-view.hpp>
@@ -446,7 +447,7 @@ struct OBSOutputRoutesSettings::Impl {
 		QWidget *page = nullptr;
 		QCheckBox *enabled = nullptr;
 		QLineEdit *name = nullptr;
-		QComboBox *service = nullptr;
+		ServiceDestinationWidget *serviceWidget = nullptr;
 		QComboBox *session = nullptr;
 		QComboBox *output = nullptr;
 		QSpinBox *priority = nullptr;
@@ -1070,19 +1071,21 @@ struct OBSOutputRoutesSettings::Impl {
 			session->name = destination->name;
 			session->dynamicBitrateEnabled = destination->dynamicBitrateEnabled;
 		}
-		if (ui.properties) {
-			obs_data_t *settings = ui.properties->GetSettings();
-			if (ui.service) {
-				const std::string serviceName = ToStdString(ui.service->currentData().toString());
-				obs_data_set_string(settings, "service", serviceName.c_str());
+		if (ui.serviceWidget) {
+			// Single native save path: the widget produces its own
+			// obs_service_t from the current field state.
+			if (obs_service_t *service = ui.serviceWidget->SaveService()) {
+				OBSDataAutoRelease settings = obs_service_get_settings(service);
+				destination->service = obs_service_get_type(service);
+				destination->serviceSettingsJson = SettingsJson(settings);
+				destination->serviceName = obs_data_get_string(settings, "service");
+				destination->server = obs_data_get_string(settings, "server");
+				destination->streamKey = obs_data_get_string(settings, "key");
+				destination->useAuthentication = obs_data_get_bool(settings, "use_auth");
+				destination->username = obs_data_get_string(settings, "username");
+				destination->password = obs_data_get_string(settings, "password");
+				obs_service_release(service);
 			}
-			destination->serviceSettingsJson = SettingsJson(settings);
-			destination->serviceName = obs_data_get_string(settings, "service");
-			destination->server = obs_data_get_string(settings, "server");
-			destination->streamKey = obs_data_get_string(settings, "key");
-			destination->useAuthentication = obs_data_get_bool(settings, "use_auth");
-			destination->username = obs_data_get_string(settings, "username");
-			destination->password = obs_data_get_string(settings, "password");
 		}
 	}
 
@@ -1096,26 +1099,43 @@ struct OBSOutputRoutesSettings::Impl {
 		if (!route || !destination || destination->service.empty()) {
 			return;
 		}
-		OBSDataAutoRelease defaults = obs_service_defaults(destination->service.c_str());
-		OBSDataAutoRelease settings = SettingsFromJson(destination->serviceSettingsJson, defaults);
-		if (destination->serviceSettingsJson.empty()) {
-			if (!destination->serviceName.empty()) {
-				obs_data_set_string(settings, "service", destination->serviceName.c_str());
+		// Restore the saved service state into the native widget first, so the
+		// properties view below reflects the same state the user sees.
+		if (ui.serviceWidget && !destination->serviceSettingsJson.empty()) {
+			OBSDataAutoRelease defaults = obs_service_defaults(destination->service.c_str());
+			OBSDataAutoRelease restored = SettingsFromJson(destination->serviceSettingsJson, defaults);
+			if (obs_service_t *service =
+					obs_service_create(destination->service.c_str(), "restore", restored, nullptr)) {
+				ui.serviceWidget->LoadService(service);
+				obs_service_release(service);
 			}
-			if (!destination->server.empty()) {
-				obs_data_set_string(settings, "server", destination->server.c_str());
+		}
+
+		// Build the properties view from the widget's current service state
+		// (single source of truth) rather than re-deriving it from JSON.
+		OBSDataAutoRelease settings;
+		if (ui.serviceWidget) {
+			if (obs_service_t *service = ui.serviceWidget->SaveService()) {
+				settings = obs_service_get_settings(service);
+				obs_service_release(service);
 			}
-			if (!destination->streamKey.empty()) {
-				obs_data_set_string(settings, "key", destination->streamKey.c_str());
-			}
-			obs_data_set_bool(settings, "use_auth", destination->useAuthentication);
-			obs_data_set_string(settings, "username", destination->username.c_str());
-			obs_data_set_string(settings, "password", destination->password.c_str());
+		}
+		if (!settings) {
+			OBSDataAutoRelease defaults = obs_service_defaults(destination->service.c_str());
+			settings = SettingsFromJson(destination->serviceSettingsJson, defaults);
 		}
 
 		ui.properties = new OBSPropertiesView(settings.Get(), destination->service.c_str(),
 						      (PropertiesReloadCallback)obs_get_service_properties, 170);
-		ui.properties->SetPropertyFilter([](const char *name) { return std::strcmp(name, "service") != 0; });
+		ui.properties->SetPropertyFilter([](const char *name) {
+			static const char *ownedByServiceWidget[] = {"service", "server", "key",
+											"bearer_token", "username",
+											"password", "use_auth",
+											"using_custom_server",
+											"protocol"};
+			return std::none_of(std::begin(ownedByServiceWidget), std::end(ownedByServiceWidget),
+						    [&](const char *field) { return std::strcmp(name, field) == 0; });
+		});
 		ConfigureEmbeddedPropertiesView(ui.properties);
 		ui.propertiesLayout->addWidget(ui.properties);
 		if (auto *propertiesGroup = qobject_cast<QGroupBox *>(ui.propertiesLayout->parentWidget())) {
@@ -1124,28 +1144,6 @@ struct OBSOutputRoutesSettings::Impl {
 					 [propertiesGroup]() { ConfigureSettingsGroup(propertiesGroup); });
 		}
 		QObject::connect(ui.properties, &OBSPropertiesView::Changed, ui.page, [this]() { MarkChanged(); });
-	}
-
-	void PopulateServiceCombo(QComboBox *combo, const Destination &destination)
-	{
-		if (!combo) {
-			return;
-		}
-
-		OBSProperties properties = obs_get_service_properties(destination.service.c_str());
-		obs_property_t *service = obs_properties_get(properties, "service");
-		if (!service || obs_property_get_type(service) != OBS_PROPERTY_LIST) {
-			combo->setEnabled(false);
-			return;
-		}
-
-		for (size_t index = 0; index < obs_property_list_item_count(service); ++index) {
-			combo->addItem(obs_property_list_item_name(service, index),
-				       obs_property_list_item_string(service, index));
-		}
-
-		const int selectedIndex = combo->findData(QString::fromUtf8(destination.serviceName.c_str()));
-		combo->setCurrentIndex(selectedIndex >= 0 ? selectedIndex : 0);
 	}
 
 	void MoveDestination(const QString &destinationId, const QString &targetRouteId)
@@ -1207,14 +1205,12 @@ struct OBSOutputRoutesSettings::Impl {
 			layout = page.Layout();
 		}
 		if (!primary) {
-			auto *platform = new QWidget(contents);
-			auto *platformForm = new QFormLayout(platform);
-			OBSNativeSettingsPage::ConfigureForm(platformForm);
-			ui->service = new QComboBox(platform);
-			PopulateServiceCombo(ui->service, destination);
-			OBSNativeSettingsPage::AddRow(platformForm, platform,
-						      QTStr("Basic.AutoConfig.StreamPage.Service"), ui->service);
-			layout->addWidget(platform);
+			// The native service-destination widget (platform selector +
+			// auth/server/key). This is the RC rule: one native widget
+			// per concern. Each added destination is one instance of
+			// this widget bound to its own obs_service_t.
+			ui->serviceWidget = new ServiceDestinationWidget(main, contents);
+			layout->addWidget(ui->serviceWidget);
 
 			auto *properties = new QGroupBox(QTStr("Basic.Settings.Stream.Destination"), contents);
 			ConfigureSettingsGroup(properties);
@@ -1289,21 +1285,24 @@ struct OBSOutputRoutesSettings::Impl {
 			SyncDestinationUi(*raw);
 			MarkChanged();
 		});
-		if (ui->service) {
-			QObject::connect(ui->service, &QComboBox::currentIndexChanged, ui->page, [this, raw](int) {
-				if (!raw->properties) {
-					return;
-				}
-				auto [route, destination] = FindDestination(raw->id);
-				if (!route || !destination) {
-					return;
-				}
-				destination->serviceName = ToStdString(raw->service->currentData().toString());
-				obs_data_set_string(raw->properties->GetSettings(), "service",
-						    destination->serviceName.c_str());
-				raw->properties->ReloadProperties();
-				MarkChanged();
-			});
+		if (ui->serviceWidget) {
+			QObject::connect(ui->serviceWidget, &ServiceDestinationWidget::changed, ui->page,
+					 [this, raw]() {
+						 if (!raw->properties) {
+							 return;
+						 }
+						 auto [route, destination] = FindDestination(raw->id);
+						 if (!route || !destination || destination->service.empty()) {
+							 return;
+						 }
+						 if (obs_service_t *service = raw->serviceWidget->SaveService()) {
+							 OBSDataAutoRelease settings = obs_service_get_settings(service);
+							 destination->service = obs_service_get_type(service);
+							 raw->properties->ReloadProperties();
+							 obs_service_release(service);
+						 }
+						 MarkChanged();
+					 });
 		}
 		QObject::connect(ui->dynamicBitrate, &QCheckBox::toggled, ui->page, [this](bool) { MarkChanged(); });
 		QObject::connect(ui->output, &QComboBox::currentIndexChanged, ui->page, [this, raw](int) {
@@ -1348,7 +1347,8 @@ struct OBSOutputRoutesSettings::Impl {
 		} else {
 			destinationUis.emplace_back(std::move(ui));
 			destinationTabs->addTab(destinationUis.back()->page, title);
-			CreateServiceProperties(*destinationUis.back());
+			auto *built = destinationUis.back().get();
+			CreateServiceProperties(*built);
 		}
 	}
 
