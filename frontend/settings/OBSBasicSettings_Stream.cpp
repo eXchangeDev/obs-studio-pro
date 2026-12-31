@@ -1665,19 +1665,23 @@ void OBSBasicSettings::ResetEncoders(bool streamOnly)
 	size_t idx = 0;
 
 	if (!vcodecs || IsCustomService()) {
-		const char *output;
+		const char *output = nullptr;
 
 		obs_enum_output_types_with_protocol(QT_TO_UTF8(protocol), &output, return_first_id);
-		output_vcodecs = strlist_split(obs_get_output_supported_video_codecs(output), ';', false);
-		vcodecs = (const char **)output_vcodecs.Get();
+		if (output) {
+			output_vcodecs = strlist_split(obs_get_output_supported_video_codecs(output), ';', false);
+			vcodecs = (const char **)output_vcodecs.Get();
+		}
 	}
 
 	if (!acodecs || IsCustomService()) {
-		const char *output;
+		const char *output = nullptr;
 
 		obs_enum_output_types_with_protocol(QT_TO_UTF8(protocol), &output, return_first_id);
-		output_acodecs = strlist_split(obs_get_output_supported_audio_codecs(output), ';', false);
-		acodecs = (const char **)output_acodecs.Get();
+		if (output) {
+			output_acodecs = strlist_split(obs_get_output_supported_audio_codecs(output), ';', false);
+			acodecs = (const char **)output_acodecs.Get();
+		}
 	}
 
 	QSignalBlocker s1(ui->simpleOutStrEncoder);
