@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.28...3.30)
 
 option(ENABLE_FFMPEG_MUX_DEBUG "Enable FFmpeg-mux debugging" OFF)
 
-find_package(FFmpeg REQUIRED COMPONENTS avcodec avutil avformat)
+find_package(FFmpeg 8.0 REQUIRED COMPONENTS avcodec avutil avformat)
 
 add_executable(obs-ffmpeg-mux)
 add_executable(OBS::ffmpeg-mux ALIAS obs-ffmpeg-mux)
@@ -15,5 +15,10 @@ target_link_libraries(
 )
 
 target_compile_definitions(obs-ffmpeg-mux PRIVATE $<$<BOOL:${ENABLE_FFMPEG_MUX_DEBUG}>:ENABLE_FFMPEG_MUX_DEBUG>)
+
+if(OS_WINDOWS)
+  configure_file(cmake/windows/obs-module.rc.in obs-ffmpeg-mux.rc)
+  target_sources(obs-ffmpeg-mux PRIVATE obs-ffmpeg-mux.rc)
+endif()
 
 set_target_properties_obs(obs-ffmpeg-mux PROPERTIES FOLDER plugins/obs-ffmpeg)
